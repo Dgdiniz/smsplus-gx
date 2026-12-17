@@ -400,9 +400,17 @@ void render_line(int32_t line)
 	/* Vertical borders */
 	if ((vline < top_border) || (vline >= (bitmap.viewport.h + top_border)))
 	{
-		/* Sprites are still processed offscreen */
-		if ((vdp.mode > 7) && (vdp.reg[1] & 0x40)) 
+		/* Sprites are still processed offscreen, from the tiles as video
+		 * memory holds them now, as on the lines of the display: the
+		 * pattern cache is brought up to date first. Otherwise they would
+		 * be drawn from the tiles as they were when a line of the display
+		 * last brought it up to date, which a savestate does not keep (a
+		 * load leaves the cache empty until then). */
+		if ((vdp.mode > 7) && (vdp.reg[1] & 0x40))
+		{
+			update_bg_pattern_cache();
 			render_obj(line);
+		}
 		/* Line is only displayed where overscan is emulated */
 		view = 0;
 	}
