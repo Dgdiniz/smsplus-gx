@@ -65,6 +65,24 @@ void FM_GetContext(uint8_t *data)
     memcpy(data, &fm_context, sizeof(FM_Context));
 }
 
+/* Whether the chip is clocked: FM_Update leaves it alone from its reset
+   until it is first written. A savestate has to keep this. */
+uint32_t FM_IsUsed(void)
+{
+    return isfm_used;
+}
+
+/* Puts back a saved copy of the registers, and whether the chip is clocked,
+   without writing the registers to the chip: a savestate restores the
+   chip's own state whole, and writing them again would change it (the
+   values derived from them, the address latch) and start the clock of a
+   chip the game never used. */
+void FM_RestoreContext(uint8_t *data, uint32_t used)
+{
+    memcpy(&fm_context, data, sizeof(FM_Context));
+    isfm_used = used ? 1 : 0;
+}
+
 void FM_SetContext(uint8_t *data)
 {
     uint8_t i;

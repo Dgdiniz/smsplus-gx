@@ -136,6 +136,50 @@ parse_end:
     vdp.status = (vdp.status & 0xE0) | (i & 0x1F);
 }
 
+/* The sprites the last line drawn found for the line after it, which that
+ * line draws, carried from the end of a frame into the next as well: a
+ * savestate keeps them, in TMS_SPRITE_STATE_SIZE bytes. */
+void tms_save_sprite_state(uint8_t *data)
+{
+    int32_t i;
+
+    memcpy(data, &sprites_found, sizeof(sprites_found));
+    data += sizeof(sprites_found);
+    /* The sprites found, and zeros for the entries past them, which no line
+     * reads: two machines that behave the same save the same bytes */
+    memset(data, 0, 4 * 7);
+    for(i = 0; i < sprites_found && i < 4; i++)
+    {
+        memcpy(data, &sprites[i].xpos, sizeof(sprites[i].xpos));
+        data[4] = sprites[i].attr;
+        data[5] = sprites[i].sg[0];
+        data[6] = sprites[i].sg[1];
+        data += 7;
+    }
+}
+
+void tms_load_sprite_state(const uint8_t *data)
+{
+    int32_t i;
+
+    memcpy(&sprites_found, data, sizeof(sprites_found));
+    data += sizeof(sprites_found);
+    /* A state from elsewhere may hold any count: no more is kept than the
+     * list holds, so no line reads past it */
+    if(sprites_found < 0)
+        sprites_found = 0;
+    else if(sprites_found > 4)
+        sprites_found = 4;
+    for(i = 0; i < 4; i++)
+    {
+        memcpy(&sprites[i].xpos, data, sizeof(sprites[i].xpos));
+        sprites[i].attr  = data[4];
+        sprites[i].sg[0] = data[5];
+        sprites[i].sg[1] = data[6];
+        data += 7;
+    }
+}
+
 void render_obj_tms(int32_t line)
 {
     int32_t i, x = 0;

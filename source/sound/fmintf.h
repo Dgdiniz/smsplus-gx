@@ -23,6 +23,8 @@ void FM_Update(int16_t **buffer, int32_t length);
 void FM_Write(uint32_t offset, uint8_t data);
 void FM_GetContext(uint8_t *data);
 void FM_SetContext(uint8_t *data);
+uint32_t FM_IsUsed(void);
+void FM_RestoreContext(uint8_t *data, uint32_t used);
 uint32_t FM_GetContextSize(void);
 uint8_t *FM_GetContextPtr(void);
 uint32_t YM2413_GetContextSize(void);

@@ -165,6 +165,25 @@ void pio_ctrl_w(uint8_t data)
 static uint8_t paddle_toggle[2] = {0,0};
 static uint8_t lightgun_latch =0;
 
+/* What the paddle and the light gun carry from one read of the port to the
+ * next: which half of its position the paddle gives at the next read (a
+ * Japanese console turns it over at each read), and whether the gun has
+ * latched the counter for the spot the beam is in. A savestate keeps them,
+ * in PIO_DEVICE_STATE_SIZE bytes. */
+void pio_save_device_state(uint8_t *data)
+{
+  data[0] = paddle_toggle[0];
+  data[1] = paddle_toggle[1];
+  data[2] = lightgun_latch;
+}
+
+void pio_load_device_state(const uint8_t *data)
+{
+  paddle_toggle[0] = data[0];
+  paddle_toggle[1] = data[1];
+  lightgun_latch   = data[2];
+}
+
 static uint8_t device_r(int32_t port)
 {
   uint8_t temp = 0x7F;

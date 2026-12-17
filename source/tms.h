@@ -31,4 +31,10 @@ extern void render_bg_tms(int32_t line);
 extern void render_obj_tms(int32_t line);
 extern void parse_line(int32_t line);
 
+/* Size of what tms_save_sprite_state writes */
+#define TMS_SPRITE_STATE_SIZE (4 + 4 * 7)
+
+extern void tms_save_sprite_state(uint8_t *data);
+extern void tms_load_sprite_state(const uint8_t *data);
+
 #endif /* _TMS_H_ */

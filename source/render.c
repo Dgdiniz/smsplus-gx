@@ -485,6 +485,72 @@ void render_line(int32_t line)
 	}
 }
 
+/* The size render.h gives for the line state is what is written */
+typedef char render_line_state_size_matches[(sizeof(prev_line) + sizeof(object_index_count)
+	+ sizeof(object_info) + 0x200 == RENDER_LINE_STATE_SIZE) ? 1 : -1];
+
+/* What the renderer carries from one line to the next, and so from the end
+ * of a frame into the next: the last line drawn (render_line does not draw a
+ * line twice, and a VDP access late in a line draws the next line early, the
+ * first line of the next frame included), the sprites found for the line
+ * after it, and the line buffer, which sprites on the lines of the border
+ * are drawn over with no background drawn first. A savestate keeps them, in
+ * RENDER_LINE_STATE_SIZE bytes. */
+void render_save_line_state(uint8_t *data)
+{
+	memcpy(data, &prev_line, sizeof(prev_line));
+	data += sizeof(prev_line);
+	*data++ = object_index_count;
+	/* The sprites in use, and zeros for the entries past them, which no
+	 * line reads: two machines that behave the same save the same bytes */
+	memset(data, 0, sizeof(object_info));
+	memcpy(data, object_info, object_index_count * sizeof(object_info[0]));
+	data += sizeof(object_info);
+#ifndef _8BPP_COLOR
+	memcpy(data, internal_buffer, 0x200);
+#else
+	memset(data, 0, 0x200);
+#endif
+}
+
+void render_load_line_state(const uint8_t *data)
+{
+	memcpy(&prev_line, data, sizeof(prev_line));
+	data += sizeof(prev_line);
+	object_index_count = *data++;
+	/* A state from elsewhere may hold any count: no more is kept than the
+	 * list holds, so no line reads past it and no save writes past it */
+	if (object_index_count > sizeof(object_info) / sizeof(object_info[0]))
+		object_index_count = sizeof(object_info) / sizeof(object_info[0]);
+	memcpy(object_info, data, sizeof(object_info));
+	data += sizeof(object_info);
+#ifndef _8BPP_COLOR
+	memcpy(internal_buffer, data, 0x200);
+#endif
+}
+
+/* For a savestate that does not carry the line state: the last line of the
+ * frame taken as the last line drawn, the sprites for the line after it
+ * found again, and a line buffer with no sprite in it. Finding the sprites
+ * sets flags of the VDP that the savestate holds already: those are kept. */
+void render_assume_line_state(void)
+{
+	uint8_t status   = vdp.status;
+	uint8_t overflow = vdp.spr_ovr;
+
+	prev_line = vdp.lpf - 1;
+	if (vdp.mode > 7)
+		parse_satb(prev_line);
+	else
+		parse_line(prev_line);
+
+	vdp.status  = status;
+	vdp.spr_ovr = overflow;
+#ifndef _8BPP_COLOR
+	memset(internal_buffer, 0, 0x200);
+#endif
+}
+
 /* Draw the Master System background */
 void render_bg_sms(int32_t line)
 {

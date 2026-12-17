@@ -67,4 +67,10 @@ extern void sio_w(int32_t offset, uint8_t data);
 extern uint8_t sio_r(int32_t offset);
 extern uint8_t coleco_pio_r(int32_t port);
 
+/* Size of what pio_save_device_state writes */
+#define PIO_DEVICE_STATE_SIZE 3
+
+extern void pio_save_device_state(uint8_t *data);
+extern void pio_load_device_state(const uint8_t *data);
+
 #endif /* _PIO_H_ */

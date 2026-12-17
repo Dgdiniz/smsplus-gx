@@ -54,4 +54,11 @@ extern void render_bg_sms(int32_t line);
 extern void render_obj_sms(int32_t line);
 extern void palette_sync(int32_t index);
 
+/* Size of what render_save_line_state writes */
+#define RENDER_LINE_STATE_SIZE (4 + 1 + 64 * 6 + 0x200)
+
+extern void render_save_line_state(uint8_t *data);
+extern void render_load_line_state(const uint8_t *data);
+extern void render_assume_line_state(void);
+
 #endif /* _RENDER_H_ */

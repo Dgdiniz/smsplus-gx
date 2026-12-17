@@ -66,7 +66,17 @@ extern sn76489_t psg_sn;
 #define state_write(in_data, size) memstream_write(stream, in_data, size)
 #define state_read(in_data, size)  memstream_read(stream, in_data, size)
 
-/* The size of a state, from its layout */
+/* A state is the blocks below, as this core has always written them, then
+ * what the machine carries from one frame to the next outside them, behind
+ * a marker. A state of the earlier layout, which other builds of this core
+ * still write, is the same bytes up to the marker and ends there: it still
+ * loads, with what it lacks worked out from what it has. */
+static const uint8_t state_carry_marker[4] = { 'S', 'M', 'S', '+' };
+#define STATE_CARRY_VERSION 1
+
+/* The first row of the picture, which the first line of a frame draws */
+#define FIRST_ROW_BYTES (VIDEO_WIDTH_SMS * sizeof(uint16_t))
+
 static size_t state_blocks_size(void)
 {
    return sizeof(vdp_t) + sizeof(sms_t) + 4 + 0x8000 + sizeof(z80_t)
@@ -78,8 +88,22 @@ static size_t state_blocks_size(void)
    #endif
 }
 
+static size_t state_carry_size(void)
+{
+   return sizeof(state_carry_marker) + sizeof(uint32_t) /* version */
+      + sizeof(int32_t)                                  /* Z80 cycles past the frame */
+      + sizeof(uint32_t)                                 /* whether the YM2413 is clocked */
+      + RENDER_LINE_STATE_SIZE + TMS_SPRITE_STATE_SIZE
+      + PIO_DEVICE_STATE_SIZE + sizeof(coleco.pio_mode) + FIRST_ROW_BYTES;
+}
+
 static uint32_t system_save_state_mem(void *data, size_t size)
 {
+   static const uint16_t no_row[VIDEO_WIDTH_SMS] = { 0 };
+   uint8_t line_state[RENDER_LINE_STATE_SIZE];
+   uint8_t sprite_state[TMS_SPRITE_STATE_SIZE];
+   uint8_t device_state[PIO_DEVICE_STATE_SIZE];
+   uint32_t value;
    uint32_t written;
    memstream_t *stream = memstream_open((uint8_t*)data, (uint64_t)size, 1);
 
@@ -111,6 +135,38 @@ static uint32_t system_save_state_mem(void *data, size_t size)
    state_write(&psg_sn, sizeof(sn76489_t));
    #endif
 
+   /* What the machine carries from one frame to the next outside the blocks */
+   state_write(state_carry_marker, sizeof(state_carry_marker));
+   value = STATE_CARRY_VERSION;
+   state_write(&value, sizeof(value));
+
+   /* The Z80 stops at the end of an instruction, so a frame runs a few
+    * cycles past its end, and the next frame runs that many fewer */
+   state_write(&z80_cycle_count, sizeof(z80_cycle_count));
+
+   /* The YM2413 is clocked from the first write after its reset */
+   value = FM_IsUsed();
+   state_write(&value, sizeof(value));
+
+   /* The renderer's line state: the last line drawn, the sprites found for
+    * the line after it, the line buffer */
+   render_save_line_state(line_state);
+   state_write(line_state, sizeof(line_state));
+   tms_save_sprite_state(sprite_state);
+   state_write(sprite_state, sizeof(sprite_state));
+
+   /* The paddle's and the light gun's state between reads of the port, and
+    * whether the ColecoVision's controller ports read the joysticks or the
+    * keypads */
+   pio_save_device_state(device_state);
+   state_write(device_state, sizeof(device_state));
+   state_write(&coleco.pio_mode, sizeof(coleco.pio_mode));
+
+   /* A VDP access late in the last line of a frame draws the next frame's
+    * first line early, into the first row of the picture; that frame then
+    * does not draw it again */
+   state_write(sms_bitmap ? (const void *)sms_bitmap : (const void *)no_row, FIRST_ROW_BYTES);
+
    written = (uint32_t)memstream_pos(stream);
    memstream_close(stream);
 
@@ -121,6 +177,14 @@ static void system_load_state_mem(const void *data, size_t size)
 {
    unsigned i           = 0;
    uint8_t *buf         = NULL;
+   uint8_t *reset_chip  = NULL;
+   uint32_t fm_used     = 0;
+   uint8_t carry_head[sizeof(state_carry_marker) + sizeof(uint32_t)];
+   uint8_t line_state[RENDER_LINE_STATE_SIZE];
+   uint8_t sprite_state[TMS_SPRITE_STATE_SIZE];
+   uint8_t device_state[PIO_DEVICE_STATE_SIZE] = { 0 };
+   FM_Context fm_registers;
+   int carried          = size > state_blocks_size();
    memstream_t *stream  = memstream_open((uint8_t*)data, (uint64_t)size, 0);
 
    if (!stream)
@@ -139,6 +203,10 @@ static void system_load_state_mem(const void *data, size_t size)
    vdp_init();
    SMSPLUS_sound_init();
 
+   /* The reset left the I/O pins at its own control value: point them at
+    * the one loaded. From the reset's pin levels, this latches no counter. */
+   pio_ctrl_w(sms.ioctrl);
+
    state_read(cart.fcr, 4);
 
    state_read(cart.sram, 0x8000);
@@ -150,13 +218,27 @@ static void system_load_state_mem(const void *data, size_t size)
    Z80.irq_callback = sms_irq_callback;
    #endif
 
-   /* Load YM2413 context */
+   /* Load YM2413 context. A state of the earlier layout does not say
+    * whether the chip is clocked: it is from its first write after a reset,
+    * and a chip once clocked never comes back to its reset state, which is
+    * the state SMSPLUS_sound_init has just left it in. A saved chip that
+    * differs from it was clocked. */
+   if (!carried)
+   {
+      reset_chip = malloc(YM2413_GetContextSize());
+      if (reset_chip)
+         memcpy(reset_chip, YM2413_GetContextPtr(), YM2413_GetContextSize());
+   }
    state_read(YM2413_GetContextPtr(), YM2413_GetContextSize());
+   if (reset_chip)
+   {
+      fm_used = memcmp(reset_chip, YM2413_GetContextPtr(), YM2413_GetContextSize()) != 0;
+      free(reset_chip);
+   }
 
-   buf = malloc(FM_GetContextSize());
-   state_read(buf, FM_GetContextSize());
-   FM_SetContext(buf);
-   free(buf);
+   /* The interface's copy of the registers, put back once it is known
+    * whether the chip is clocked */
+   state_read(&fm_registers, sizeof(fm_registers));
 
    /* Load SN76489 context */
    #ifdef MAXIM_PSG
@@ -170,6 +252,35 @@ static void system_load_state_mem(const void *data, size_t size)
    memcpy(&psg_sn, buf, sizeof(sn76489_t));
    free(buf);
    #endif
+
+   if (carried)
+   {
+      /* What the machine carries from one frame to the next, as saved */
+      state_read(carry_head, sizeof(carry_head));
+      state_read(&z80_cycle_count, sizeof(z80_cycle_count));
+      state_read(&fm_used, sizeof(fm_used));
+      state_read(line_state, sizeof(line_state));
+      render_load_line_state(line_state);
+      state_read(sprite_state, sizeof(sprite_state));
+      tms_load_sprite_state(sprite_state);
+      state_read(device_state, sizeof(device_state));
+      state_read(&coleco.pio_mode, sizeof(coleco.pio_mode));
+      if (sms_bitmap)
+         state_read(sms_bitmap, FIRST_ROW_BYTES);
+   }
+   else
+   {
+      /* A state of the earlier layout. The cycles the last frame ran past
+       * its end are those its last run of the Z80 went past its count by
+       * (z80_execute and the end of system_frame), the renderer's line state
+       * is taken as it is after the last line of a frame, the paddle and
+       * the light gun as they start, and the ColecoVision's ports as the
+       * reset left them. */
+      z80_cycle_count = -Z80.icount;
+      render_assume_line_state();
+   }
+   pio_load_device_state(device_state);
+   FM_RestoreContext((uint8_t *)&fm_registers, fm_used);
 
    memstream_close(stream);
 
@@ -957,7 +1068,7 @@ void retro_set_video_refresh(retro_video_refresh_t cb)
  * save, so an instance that has saved nothing yet takes a state too. */
 size_t retro_serialize_size(void)
 {
-   return state_blocks_size();
+   return state_blocks_size() + state_carry_size();
 }
 
 bool retro_serialize(void *data, size_t size)
@@ -969,9 +1080,24 @@ bool retro_serialize(void *data, size_t size)
    return 1;
 }
 
+/* Takes a state of this layout, which carries the marker and version after
+ * its blocks, or one of the earlier layout, which ends with them. */
 bool retro_unserialize(const void *data, size_t size)
 {
-   if (size != state_blocks_size())
+   size_t blocks = state_blocks_size();
+
+   if (size == blocks + state_carry_size())
+   {
+      uint32_t version;
+      const uint8_t *carry = (const uint8_t *)data + blocks;
+
+      if (memcmp(carry, state_carry_marker, sizeof(state_carry_marker)) != 0)
+         return 0;
+      memcpy(&version, carry + sizeof(state_carry_marker), sizeof(version));
+      if (version != STATE_CARRY_VERSION)
+         return 0;
+   }
+   else if (size != blocks)
       return 0;
 
    system_load_state_mem(data, size);
