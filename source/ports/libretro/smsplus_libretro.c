@@ -24,7 +24,6 @@ static retro_input_state_t input_state_cb          = NULL;
 static retro_audio_sample_batch_t audio_batch_cb   = NULL;
 
 static unsigned libretro_supports_bitmasks         = 0;
-static unsigned libretro_serialize_size            = 0;
 static unsigned geometry_changed                   = 0;
 static unsigned hide_left_border                   = 0;
 
@@ -66,6 +65,18 @@ extern sn76489_t psg_sn;
 
 #define state_write(in_data, size) memstream_write(stream, in_data, size)
 #define state_read(in_data, size)  memstream_read(stream, in_data, size)
+
+/* The size of a state, from its layout */
+static size_t state_blocks_size(void)
+{
+   return sizeof(vdp_t) + sizeof(sms_t) + 4 + 0x8000 + sizeof(z80_t)
+      + YM2413_GetContextSize() + FM_GetContextSize()
+   #ifdef MAXIM_PSG
+      + SN76489_GetContextSize();
+   #else
+      + sizeof(sn76489_t);
+   #endif
+}
 
 static uint32_t system_save_state_mem(void *data, size_t size)
 {
@@ -697,8 +708,6 @@ bool retro_load_game(const struct retro_game_info *info)
    system_width  = bitmap.viewport.w;
    system_height = bitmap.viewport.h;
 
-   libretro_serialize_size = 0;
-
    retro_set_memory_map();
 
    return true;
@@ -848,7 +857,6 @@ void retro_deinit()
    sms_ntsc = NULL;
 #endif
 
-   libretro_serialize_size    = 0;
    libretro_supports_bitmasks = 0;
 }
 
@@ -945,25 +953,16 @@ void retro_set_video_refresh(retro_video_refresh_t cb)
    video_cb = cb;
 }
 
+/* The size is known from the layout alone: it does not wait for a first
+ * save, so an instance that has saved nothing yet takes a state too. */
 size_t retro_serialize_size(void)
 {
-   if (libretro_serialize_size == 0)
-   {
-      /* Something arbitrarily big.*/
-      uint8_t *buffer = (uint8_t*)malloc(1000000);
-      if (!buffer)
-         return 0;
-
-      libretro_serialize_size = system_save_state_mem(buffer, 1000000);
-      free(buffer);
-   }
-
-   return libretro_serialize_size;
+   return state_blocks_size();
 }
 
 bool retro_serialize(void *data, size_t size)
 {
-   if (size != libretro_serialize_size)
+   if (size < retro_serialize_size())
       return 0;
 
    system_save_state_mem(data, size);
@@ -972,7 +971,7 @@ bool retro_serialize(void *data, size_t size)
 
 bool retro_unserialize(const void *data, size_t size)
 {
-   if (size != libretro_serialize_size)
+   if (size != state_blocks_size())
       return 0;
 
    system_load_state_mem(data, size);
